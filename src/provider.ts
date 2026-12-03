@@ -16,6 +16,7 @@ import { resolveModelContextLengths } from "./modelContext";
 
 const DEFAULT_BASE_URL = "http://localhost:13305/api/v1";
 const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
+const DEFAULT_MAX_OUTPUT_TOKENS_LIMIT = 64000;
 const DEFAULT_CONTEXT_LENGTH = 128000;
 const DEFAULT_API_KEY = "lemonade";
 const ENDPOINTS_SECRET_KEY = "lemonade.endpoints";
@@ -104,11 +105,11 @@ export function isVisionModel(model: LemonadeModel | undefined): boolean {
 }
 
 /**
- * Resolve the context length to use. Reads LEMONADE_CTX_SIZE from the
- * environment; falls back to DEFAULT_CONTEXT_LENGTH when the variable is
- * absent or not a positive integer.
+ * Read the fallback context length from LEMONADE_CTX_SIZE. Returns undefined
+ * when the variable is absent or not a positive integer. Only applies to models
+ * whose effective context cannot be resolved; it never overrides a known context.
  */
-function resolveContextLength(): number {
+function resolveFallbackContextLength(): number | undefined {
 	const raw = process.env["LEMONADE_CTX_SIZE"];
 	if (raw) {
 		const parsed = parseInt(raw, 10);
@@ -116,7 +117,7 @@ function resolveContextLength(): number {
 			return parsed;
 		}
 	}
-	return DEFAULT_CONTEXT_LENGTH;
+	return undefined;
 }
 
 /**
@@ -183,7 +184,7 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 	): Promise<LanguageModelChatInformation[]> {
 		const groupEndpoint = this.endpointFromConfiguration(options.group, options.configuration);
 		const endpoints = groupEndpoint ? [groupEndpoint] : await this.getEndpoints({ includeDefault: false });
-		const fallbackContextLength = resolveContextLength();
+		const fallbackContextLength = resolveFallbackContextLength();
 
 		// Fetch models from all endpoints concurrently; ignore per-endpoint errors
 		const results = await Promise.all(
@@ -199,7 +200,7 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 					const allowListMismatch = models.length === 0 && serverModels.length > 0 ? missing : undefined;
 					const contextSignal = AbortSignal.timeout(2500);
 					const contextLengths = await resolveModelContextLengths(
-						models, fallbackContextLength, async (path) => {
+						models, fallbackContextLength ?? DEFAULT_CONTEXT_LENGTH, async (path) => {
 							const response = await fetch(`${ep.url}${path}`, {
 								method: "GET",
 								headers: {
@@ -221,12 +222,17 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 		const infos: LanguageModelChatInformation[] = [];
 		for (const { ep, models, contextLengths } of results) {
 			for (const [index, model] of models.entries()) {
+				const contextLength = contextLengths[index] || fallbackContextLength || 0;
+				// Preserve a usable input budget even when auto-tuning selects a small context.
+				let maxOutput = DEFAULT_MAX_OUTPUT_TOKENS;
+				let maxInput = DEFAULT_CONTEXT_LENGTH - DEFAULT_MAX_OUTPUT_TOKENS;
+				if (Number.isFinite(contextLength) && contextLength > 0) {
+					maxOutput = Math.min(Math.trunc(contextLength / 2), DEFAULT_MAX_OUTPUT_TOKENS_LIMIT);
+					maxInput = Math.max(1, contextLength - maxOutput);
+				}
+
 				// Group-configured endpoints are resolved via _endpointByModel, so the raw id is used.
 				const id = groupEndpoint ? model.id : `${ep.shortname}/${model.id}`;
-				const contextLength = contextLengths[index];
-				// Preserve a usable input budget even when auto-tuning selects a small context.
-				const maxOutput = Math.min(DEFAULT_MAX_OUTPUT_TOKENS, Math.max(1, Math.floor(contextLength / 2)));
-				const maxInput = Math.max(1, contextLength - maxOutput);
 				const levels = resolveReasoningLevels(model.id, model.labels);
 				const isVision = isVisionModel(model);
 				const info = {
@@ -441,6 +447,10 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
                 model: realModelId,
                 messages: openaiMessages,
                 stream: true,
+                // Ask the server to include token usage in the final streamed
+                // chunk. Without this, OpenAI-compatible endpoints omit `usage`
+                // from the stream, so VS Code has no token stats to display.
+                stream_options: { include_usage: true },
                 max_tokens: requestedTokens ? Math.min(requestedTokens, maxOutputTokens) : maxOutputTokens,
                 temperature: options.modelOptions?.temperature ?? 0.7,
             };
@@ -500,7 +510,15 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 			if (!response.body) {
 				throw new Error("No response body from Lemonade API");
 			}
-			await new ChatStreamParser().processStreamingResponse(response.body, trackingProgress, token);
+			const parser = new ChatStreamParser();
+			await parser.processStreamingResponse(response.body, trackingProgress, token);
+			// Only report usage when the server actually returned token counts.
+			// VS Code reads `prompt_tokens`/`completion_tokens` (snake_case) from
+			// a 'usage' data part to render token stats under the response.
+			const usagePart = this.buildUsagePart(parser.usage);
+			if (usagePart) {
+				trackingProgress.report(usagePart);
+			}
 		} catch (err) {
 			if (token.isCancellationRequested && abortController.signal.aborted) {
 				return;
@@ -549,6 +567,30 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 			}
 			return totalTokens;
 		}
+	}
+
+	/**
+	 * Build a 'usage' data part from a streamed usage payload, or undefined
+	 * when there are no real token counts. OpenAI-compatible servers report
+	 * `prompt_tokens` and `completion_tokens` (snake_case); VS Code reads these
+	 * exact fields from a `usage`-mimeType data part to render token stats.
+	 */
+	private buildUsagePart(usage: Record<string, unknown>): LanguageModelResponsePart | undefined {
+		const prompt = usage["prompt_tokens"];
+		const completion = usage["completion_tokens"];
+		const hasPrompt = typeof prompt === "number" && prompt > 0;
+		const hasCompletion = typeof completion === "number" && completion > 0;
+		if (!hasPrompt && !hasCompletion) {
+			return undefined;
+		}
+		// LanguageModelDataPart is newer than the vendored vscode.d.ts; resolve it at runtime.
+		const DataPartCtor = (vscode as unknown as Record<string, unknown>)["LanguageModelDataPart"] as
+			| (new (data: Uint8Array, mimeType: string) => LanguageModelResponsePart)
+			| undefined;
+		if (!DataPartCtor) {
+			return undefined;
+		}
+		return new DataPartCtor(new TextEncoder().encode(JSON.stringify(usage)), "usage");
 	}
 
 	/** Strip provider control tokens like <|tool_calls_section_begin|> and <|tool_call_begin|> from streamed text. */
