@@ -83,22 +83,7 @@
 						"items": { "type": "string" }
 					},
 					"markdownDescription": "Reasoning effort levels shown in the model picker. Keys are case-insensitive substrings of the model id (e.g. `\"gpt-oss\": [\"low\", \"medium\", \"high\"]`); `\"*\"` applies to all models labelled `reasoning`. An empty array hides the picker for matching models."
-				}
-			}
-		},
-		"commands": [
-			{
-				"command": "lemonade.manage",
-				"title": "Manage Lemonade Provider"
-			},
-			{
-				"command": "lemonade.toggleEphemeralFilter",
-				"title": "Toggle Lemonade filter ephemeral data"
-			}
-		],
-		"configuration": {
-			"title": "Lemonade",
-			"properties": {
+				},
 				"lemonade.enableVisionForAll": {
 					"type": "boolean",
 					"default": false,
@@ -113,7 +98,17 @@
 					"description": "List of model IDs or substring names to explicitly enable vision/image support for."
 				}
 			}
-		}
+		},
+		"commands": [
+			{
+				"command": "lemonade.manage",
+				"title": "Manage Lemonade Provider"
+			},
+			{
+				"command": "lemonade.toggleEphemeralFilter",
+				"title": "Toggle Lemonade filter ephemeral data"
+			}
+		]
 	},
 	"main": "./out/extension.js",
 	"scripts": {
