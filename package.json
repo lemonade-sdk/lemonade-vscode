@@ -83,6 +83,19 @@
 						"items": { "type": "string" }
 					},
 					"markdownDescription": "Reasoning effort levels shown in the model picker. Keys are case-insensitive substrings of the model id (e.g. `\"gpt-oss\": [\"low\", \"medium\", \"high\"]`); `\"*\"` applies to all models labelled `reasoning`. An empty array hides the picker for matching models."
+				},
+				"lemonade.enableVisionForAll": {
+					"type": "boolean",
+					"default": false,
+					"description": "Force-enable vision/image support for all models from the Lemonade server."
+				},
+				"lemonade.visionModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"description": "List of model IDs or substring names to explicitly enable vision/image support for."
 				}
 			}
 		},

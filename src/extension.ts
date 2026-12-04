@@ -16,7 +16,11 @@ export function activate(context: vscode.ExtensionContext) {
 	vscode.lm.registerLanguageModelChatProvider("lemonade", provider);
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeConfiguration((e) => {
-			if (e.affectsConfiguration("lemonade.reasoningEfforts")) {
+			if (
+				e.affectsConfiguration("lemonade.reasoningEfforts") ||
+				e.affectsConfiguration("lemonade.enableVisionForAll") ||
+				e.affectsConfiguration("lemonade.visionModels")
+			) {
 				provider.refresh();
 			}
 		})
