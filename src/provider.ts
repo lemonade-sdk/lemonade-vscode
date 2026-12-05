@@ -452,8 +452,12 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
                 // from the stream, so VS Code has no token stats to display.
                 stream_options: { include_usage: true },
                 max_tokens: requestedTokens ? Math.min(requestedTokens, maxOutputTokens) : maxOutputTokens,
-                temperature: options.modelOptions?.temperature ?? 0.7,
             };
+			// Send a temperature only when VS Code asks for one. Otherwise the server applies its own
+			// per-model default; a fixed fallback here would override every model card's recommendation.
+			if (typeof options.modelOptions?.temperature === "number") {
+				(requestBody as Record<string, unknown>).temperature = options.modelOptions.temperature;
+			}
 
 			// Allow-list model options
 			if (options.modelOptions) {

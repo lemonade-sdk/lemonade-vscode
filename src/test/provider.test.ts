@@ -418,6 +418,60 @@ suite("Lemonade Chat Provider Extension", () => {
 			}
 		});
 
+		test("provideLanguageModelChatResponse sends a temperature only when VS Code asks for one", async () => {
+			const originalFetch = global.fetch;
+			const bodies: Record<string, unknown>[] = [];
+			try {
+				const encoder = new TextEncoder();
+				(global as unknown as Record<string, unknown>).fetch = async (_url: string, init?: { body?: string }) => {
+					bodies.push(JSON.parse(init?.body ?? "{}"));
+					return {
+						ok: true,
+						body: new ReadableStream<Uint8Array>({
+							start(controller) {
+								controller.enqueue(encoder.encode("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"));
+								controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+								controller.close();
+							},
+						}),
+					};
+				};
+
+				const provider = new LemonadeChatModelProvider({
+					get: async () => undefined,
+					store: async () => {},
+					delete: async () => {},
+					onDidChange: (_listener: unknown) => ({ dispose() {} }),
+				} as unknown as vscode.SecretStorage, "test/test");
+				const model = {
+					id: "m",
+					name: "m",
+					family: "lemonade",
+					version: "1.0.0",
+					maxInputTokens: 1000,
+					maxOutputTokens: 1000,
+					capabilities: {},
+				} as unknown as vscode.LanguageModelChatInformation;
+				const messages = [{ role: vscode.LanguageModelChatMessageRole.User, content: [new vscode.LanguageModelTextPart("hi")], name: undefined }];
+
+				for (const options of [{}, { modelOptions: { temperature: 0.2 } }]) {
+					await provider.provideLanguageModelChatResponse(
+						model,
+						messages,
+						options as unknown as vscode.LanguageModelChatRequestHandleOptions,
+						{ report: () => {} },
+						new vscode.CancellationTokenSource().token
+					);
+				}
+
+				assert.equal(bodies.length, 2);
+				assert.ok(!("temperature" in bodies[0]), "no temperature unless VS Code asks for one");
+				assert.equal(bodies[1].temperature, 0.2);
+			} finally {
+				(global as unknown as Record<string, unknown>).fetch = originalFetch;
+			}
+		});
+
 		test("provideLanguageModelChatResponse assigns stable IDs to string reasoning deltas", async function () {
 			const ThinkingPart = (vscode as unknown as Record<string, unknown>)["LanguageModelThinkingPart"] as
 				| (new (...args: unknown[]) => object)
