@@ -64,6 +64,7 @@ Names must match the server's model ids exactly. If none of them match, a warnin
 
 | Setting | Default | Description |
 |---|---|---|
+| `lemonade.maxContextTokens` | empty | Cap the context window advertised to VS Code (input plus output tokens, at least 1024). VS Code compacts sooner when it is lower. A smaller window reported by the server is kept; the server itself is not changed. |
 | `lemonade.enableVisionForAll` | `false` | Force-enable vision/image support for all models from the Lemonade server. |
 | `lemonade.visionModels` | `[]` | List of model IDs or substring names to explicitly enable vision/image support for (e.g. `["qwen-vl", "llava"]`). |
 

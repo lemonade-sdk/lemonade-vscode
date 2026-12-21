@@ -84,6 +84,15 @@
 					},
 					"markdownDescription": "Reasoning effort levels shown in the model picker. Keys are case-insensitive substrings of the model id (e.g. `\"gpt-oss\": [\"low\", \"medium\", \"high\"]`); `\"*\"` applies to all models labelled `reasoning`. An empty array hides the picker for matching models."
 				},
+				"lemonade.maxContextTokens": {
+					"type": [
+						"integer",
+						"null"
+					],
+					"default": null,
+					"minimum": 1024,
+					"markdownDescription": "Cap the context window advertised to VS Code, in tokens (input plus output). VS Code compacts the conversation when it nears this size, so a lower number compacts sooner. The server's real window is not changed, and a model that reports a smaller window keeps it. Leave empty for no cap. For example `262144` advertises 256K: with the 64000-token output allowance, VS Code then allows about 198,000 prompt tokens. Useful for backends such as Loom whose context size cannot be changed from Lemonade."
+				},
 				"lemonade.enableVisionForAll": {
 					"type": "boolean",
 					"default": false,

@@ -19,7 +19,8 @@ export function activate(context: vscode.ExtensionContext) {
 			if (
 				e.affectsConfiguration("lemonade.reasoningEfforts") ||
 				e.affectsConfiguration("lemonade.enableVisionForAll") ||
-				e.affectsConfiguration("lemonade.visionModels")
+				e.affectsConfiguration("lemonade.visionModels") ||
+				e.affectsConfiguration("lemonade.maxContextTokens")
 			) {
 				provider.refresh();
 			}

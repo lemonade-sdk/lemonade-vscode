@@ -9,6 +9,19 @@ function positiveContextLength(value: unknown): number | undefined {
 }
 
 /**
+ * Apply the user's `lemonade.maxContextTokens` to a model's context length.
+ * A larger reported window is advertised as the cap, so VS Code compacts the
+ * conversation sooner. An unknown (0) or smaller window is left alone, and so is
+ * everything when no valid cap is set.
+ */
+export function capContextLength(contextLength: number, cap: number | undefined): number {
+	if (cap === undefined || !Number.isFinite(cap) || cap <= 0 || !(contextLength > cap)) {
+		return contextLength;
+	}
+	return Math.trunc(cap);
+}
+
+/**
  * Resolve the context budget VS Code should advertise for each model.
  * /models.context_length describes the loaded context or a configured context,
  * but for unloaded auto-tuned models it can be only the model's theoretical max.

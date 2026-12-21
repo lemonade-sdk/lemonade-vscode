@@ -1,5 +1,5 @@
 import * as assert from "assert";
-import { resolveModelContextLengths } from "../modelContext";
+import { capContextLength, resolveModelContextLengths } from "../modelContext";
 import type { LemonadeModel } from "../types";
 
 suite("Lemonade model context resolution", () => {
@@ -69,5 +69,19 @@ suite("Lemonade model context resolution", () => {
 		assert.deepStrictEqual(result, models.map(() => 16384));
 		assert.ok(peak <= 4, `unexpected parallel requests: ${peak}`);
 		assert.ok(peak > 1);
+	});
+
+	test("capContextLength only ever lowers a larger window", () => {
+		assert.strictEqual(capContextLength(1048576, 262144), 262144);
+		assert.strictEqual(capContextLength(131072, 262144), 131072);
+		assert.strictEqual(capContextLength(262144, 262144), 262144);
+		assert.strictEqual(capContextLength(1048576, 262144.9), 262144);
+		assert.strictEqual(capContextLength(0, 262144), 0);
+	});
+
+	test("capContextLength ignores a missing or invalid cap", () => {
+		for (const cap of [undefined, 0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+			assert.strictEqual(capContextLength(1048576, cap), 1048576);
+		}
 	});
 });
