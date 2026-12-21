@@ -84,6 +84,13 @@
 					},
 					"markdownDescription": "Reasoning effort levels shown in the model picker. Keys are case-insensitive substrings of the model id (e.g. `\"gpt-oss\": [\"low\", \"medium\", \"high\"]`); `\"*\"` applies to all models labelled `reasoning`. An empty array hides the picker for matching models."
 				},
+				"lemonade.loopGuard": {
+					"type": "integer",
+					"default": 10,
+					"minimum": 0,
+					"maximum": 1000,
+					"markdownDescription": "Stop an agent request when the model has made the same tool call, with the same arguments and the same result, this many times in a row. Chat then shows a message instead of sending the request, and you can reply to continue. Catches models stuck in a loop, for example reading an idle terminal for hours. `0` turns the check off."
+				},
 				"lemonade.enableVisionForAll": {
 					"type": "boolean",
 					"default": false,

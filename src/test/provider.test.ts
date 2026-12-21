@@ -2,7 +2,8 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import { LemonadeChatModelProvider, isVisionModel } from "../provider";
 import { convertMessages, convertTools, dataPartToBase64, isDataPart, isImageDataPart, tryParseJSONObject, validateRequest, validateTools } from "../utils";
-import type { LemonadeEndpoint, LemonadeModel } from "../types";
+import type { LemonadeEndpoint, LemonadeModel, OpenAIChatMessage } from "../types";
+import { DEFAULT_LOOP_GUARD_REPEATS, countRepeatedToolRounds } from "../loopGuard";
 
 interface OpenAIToolCall {
 	id: string;
@@ -868,6 +869,86 @@ suite("Lemonade Chat Provider Extension", () => {
 			assert.deepEqual(tryParseJSONObject("{\"a\":1}"), { ok: true, value: { a: 1 } });
 			assert.deepEqual(tryParseJSONObject("[1,2,3]"), { ok: false });
 			assert.deepEqual(tryParseJSONObject("not json"), { ok: false });
+		});
+	});
+
+	suite("loopGuard", () => {
+		type Msg = OpenAIChatMessage;
+		const round = (id: string, name: string, args: string, result: string): Msg[] => [
+			{ role: "assistant", tool_calls: [{ id, type: "function", function: { name, arguments: args } }] },
+			{ role: "tool", tool_call_id: id, content: result },
+		];
+		const terminal = (n: number, result = ""): Msg[] =>
+			Array.from({ length: n }, (_, i) => round(`c${i}`, "get_terminal_output", "{\"id\":\"t1\"}", result)).flat();
+
+		test("counts identical tool rounds at the end, ignoring call ids", () => {
+			const msgs: Msg[] = [{ role: "user", content: "build it" }, ...round("a", "run_in_terminal", "{}", "started"), ...terminal(4)];
+			assert.deepEqual(countRepeatedToolRounds(msgs), { repeats: 4, tools: ["get_terminal_output"] });
+		});
+
+		test("a changed result or argument ends the run", () => {
+			const changedResult: Msg[] = [...terminal(3, "compiling"), ...terminal(2, "done")];
+			assert.equal(countRepeatedToolRounds(changedResult)?.repeats, 2);
+			const changedArgs: Msg[] = [...terminal(3), ...round("x", "get_terminal_output", "{\"id\":\"t2\"}", "")];
+			assert.equal(countRepeatedToolRounds(changedArgs)?.repeats, 1);
+		});
+
+		test("a new user message resets the count", () => {
+			assert.equal(countRepeatedToolRounds([...terminal(12), { role: "user", content: "continue" }]), undefined);
+			assert.equal(countRepeatedToolRounds([...terminal(12), { role: "user", content: "continue" }, ...terminal(2)])?.repeats, 2);
+		});
+
+		test("rounds with parallel calls compare every call and result", () => {
+			const parallel = (i: number, b: string): Msg[] => [
+				{ role: "assistant", tool_calls: [
+					{ id: `a${i}`, type: "function", function: { name: "read_file", arguments: "{\"f\":\"a\"}" } },
+					{ id: `b${i}`, type: "function", function: { name: "read_file", arguments: "{\"f\":\"b\"}" } },
+				] },
+				{ role: "tool", tool_call_id: `a${i}`, content: "A" },
+				{ role: "tool", tool_call_id: `b${i}`, content: b },
+			];
+			assert.equal(countRepeatedToolRounds([...parallel(0, "B"), ...parallel(1, "B"), ...parallel(2, "B")])?.repeats, 3);
+			assert.equal(countRepeatedToolRounds([...parallel(0, "B"), ...parallel(1, "B2"), ...parallel(2, "B2")])?.repeats, 2);
+		});
+
+		test("provideLanguageModelChatResponse stops a looping request without calling the server", async () => {
+			const originalFetch = global.fetch;
+			let fetchCalls = 0;
+			(global as unknown as Record<string, unknown>).fetch = async () => {
+				fetchCalls++;
+				throw new Error("fetch must not be called");
+			};
+			const call = (i: number) => new vscode.LanguageModelToolCallPart(`c${i}`, "get_terminal_output", { id: "t1" });
+			const result = (i: number) => new vscode.LanguageModelToolResultPart(`c${i}`, [new vscode.LanguageModelTextPart("")]);
+			const messages: vscode.LanguageModelChatMessage[] = [
+				{ role: vscode.LanguageModelChatMessageRole.User, content: [new vscode.LanguageModelTextPart("wait for the build")], name: undefined },
+			];
+			for (let i = 0; i < DEFAULT_LOOP_GUARD_REPEATS; i++) {
+				messages.push({ role: vscode.LanguageModelChatMessageRole.Assistant, content: [call(i)], name: undefined });
+				messages.push({ role: vscode.LanguageModelChatMessageRole.User, content: [result(i)], name: undefined });
+			}
+			try {
+				const provider = new LemonadeChatModelProvider({
+					get: async () => undefined,
+					store: async () => {},
+					delete: async () => {},
+					onDidChange: (_listener: unknown) => ({ dispose() {} }),
+				} as unknown as vscode.SecretStorage, "test/test");
+				const parts: unknown[] = [];
+				await provider.provideLanguageModelChatResponse(
+					{ id: "m", name: "m", family: "lemonade", version: "1.0.0", maxInputTokens: 100000, maxOutputTokens: 1000, capabilities: {} } as unknown as vscode.LanguageModelChatInformation,
+					messages,
+					{} as unknown as vscode.LanguageModelChatRequestHandleOptions,
+					{ report: (p) => parts.push(p) },
+					new vscode.CancellationTokenSource().token
+				);
+				assert.equal(fetchCalls, 0, "no request may reach the server");
+				const text = parts.filter((p) => p instanceof vscode.LanguageModelTextPart).map((p) => (p as vscode.LanguageModelTextPart).value).join("");
+				assert.match(text, /Lemonade stopped this request/);
+				assert.match(text, /get_terminal_output/);
+			} finally {
+				(global as unknown as Record<string, unknown>).fetch = originalFetch;
+			}
 		});
 	});
 });

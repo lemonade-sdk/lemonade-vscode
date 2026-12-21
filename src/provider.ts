@@ -13,6 +13,7 @@ import { convertTools, convertMessages, filterModels, findMissingModels, isDataP
 import { ChatStreamParser } from "./streamParser";
 import type { LemonadeEndpoint, LemonadeModel, LemonadeModelsResponse } from "./types";
 import { resolveModelContextLengths } from "./modelContext";
+import { countRepeatedToolRounds, loopGuardMessage, resolveLoopGuardRepeats } from "./loopGuard";
 
 const DEFAULT_BASE_URL = "http://localhost:13305/api/v1";
 const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
@@ -426,6 +427,14 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
             const openaiMessages = convertMessages(messages, filterEphemeral);
 
 			validateRequest(messages);
+
+			// Stop instead of sending when the model keeps repeating the same tool call and result.
+			const loopGuardRepeats = resolveLoopGuardRepeats();
+			const repeated = loopGuardRepeats > 0 ? countRepeatedToolRounds(openaiMessages) : undefined;
+			if (repeated && repeated.repeats >= loopGuardRepeats) {
+				trackingProgress.report(new vscode.LanguageModelTextPart(loopGuardMessage(repeated)));
+				return;
+			}
 
             const toolConfig = convertTools(options);
 
