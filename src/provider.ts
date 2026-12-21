@@ -12,12 +12,29 @@ import {
 import { convertTools, convertMessages, filterModels, findMissingModels, isDataPart, isImageDataPart, validateRequest } from "./utils";
 import { ChatStreamParser } from "./streamParser";
 import type { LemonadeEndpoint, LemonadeModel, LemonadeModelsResponse } from "./types";
-import { resolveModelContextLengths } from "./modelContext";
+import { capContextLength, resolveModelContextLengths } from "./modelContext";
 
 const DEFAULT_BASE_URL = "http://localhost:13305/api/v1";
 const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
 const DEFAULT_MAX_OUTPUT_TOKENS_LIMIT = 64000;
 const DEFAULT_CONTEXT_LENGTH = 128000;
+
+/**
+ * Resolve the optional cap on the context window advertised to VS Code. Reads
+ * `lemonade.maxContextTokens`; undefined (no cap) when it is empty, not a positive
+ * number, or when running outside VS Code. It only lowers what the server reports.
+ */
+export function resolveConfiguredMaxContextTokens(): number | undefined {
+	try {
+		const raw = vscode.workspace.getConfiguration("lemonade").get<number | null>("maxContextTokens");
+		if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+			return Math.trunc(raw);
+		}
+	} catch {
+		// Running outside VS Code (e.g., tests) — no cap
+	}
+	return undefined;
+}
 const DEFAULT_API_KEY = "lemonade";
 const ENDPOINTS_SECRET_KEY = "lemonade.endpoints";
 
@@ -222,7 +239,9 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 		const infos: LanguageModelChatInformation[] = [];
 		for (const { ep, models, contextLengths } of results) {
 			for (const [index, model] of models.entries()) {
-				const contextLength = contextLengths[index] || fallbackContextLength || 0;
+				const contextLength = capContextLength(
+					contextLengths[index] || fallbackContextLength || 0,
+					resolveConfiguredMaxContextTokens());
 				// Preserve a usable input budget even when auto-tuning selects a small context.
 				let maxOutput = DEFAULT_MAX_OUTPUT_TOKENS;
 				let maxInput = DEFAULT_CONTEXT_LENGTH - DEFAULT_MAX_OUTPUT_TOKENS;

@@ -322,6 +322,44 @@ suite("Lemonade Chat Provider Extension", () => {
 			}
 		});
 
+		test("prepareLanguageModelChatInformation applies lemonade.maxContextTokens only to larger windows", async () => {
+			const originalFetch = global.fetch;
+			const endpoints: LemonadeEndpoint[] = [
+				{ shortname: "node", url: "http://localhost:13305/api/v1" },
+			];
+			const config = vscode.workspace.getConfiguration("lemonade");
+			try {
+				await config.update("maxContextTokens", 262144, vscode.ConfigurationTarget.Global);
+				(global as unknown as Record<string, unknown>).fetch = async () => ({
+					ok: true,
+					json: async () => ({
+						object: "list",
+						data: [
+							{ id: "huge", object: "model", recipe_options: { ctx_size: 1048576 }, context_length: 1048576 },
+							{ id: "small", object: "model", recipe_options: { ctx_size: 131072 }, context_length: 131072 },
+						],
+					}),
+				});
+				const provider = new LemonadeChatModelProvider({
+					get: async (k: string) => k === "lemonade.endpoints" ? JSON.stringify(endpoints) : undefined,
+					store: async () => {},
+					delete: async () => {},
+					onDidChange: (_listener: unknown) => ({ dispose() {} }),
+				} as unknown as vscode.SecretStorage, "test/test");
+				const infos = await provider.prepareLanguageModelChatInformation(
+					{ silent: true }, new vscode.CancellationTokenSource().token
+				);
+				const byId = Object.fromEntries(infos.map((i) => [i.id, i]));
+				assert.equal(byId["node/huge"].maxInputTokens + byId["node/huge"].maxOutputTokens, 262144);
+				assert.equal(byId["node/huge"].maxOutputTokens, 64000);
+				assert.equal(byId["node/huge"].maxInputTokens, 198144);
+				assert.equal(byId["node/small"].maxInputTokens + byId["node/small"].maxOutputTokens, 131072);
+			} finally {
+				await config.update("maxContextTokens", undefined, vscode.ConfigurationTarget.Global);
+				(global as unknown as Record<string, unknown>).fetch = originalFetch;
+			}
+		});
+
 		test("prepareLanguageModelChatInformation keeps input capacity for an auto-tuned small context", async () => {
 			const originalFetch = global.fetch;
 			const endpoints: LemonadeEndpoint[] = [
