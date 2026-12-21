@@ -2,8 +2,9 @@ import * as vscode from "vscode";
 import type { OpenAIChatMessage } from "./types";
 
 /**
- * Loop guard: stops an agent request when the model has made the same tool call
- * and received the same result many times in a row.
+ * Loop guard: acts when the model has made the same tool call and received the
+ * same result many times in a row. It first tells the model, and if the model
+ * carries on to twice the limit it stops the request.
  *
  * Some local models occasionally get stuck in long agent sessions, for example
  * reading an idle terminal hundreds of times without thinking or trying anything
@@ -14,12 +15,16 @@ import type { OpenAIChatMessage } from "./types";
 
 export const DEFAULT_LOOP_GUARD_REPEATS = 10;
 
-/** `lemonade.loopGuard`: repeats that trigger the guard; 0 turns it off. */
+/**
+ * `lemonade.loopGuard`: repeats after which the model is told it is looping;
+ * 0 turns the guard off. 1 counts as 2, since a single call is not a repeat.
+ */
 export function resolveLoopGuardRepeats(): number {
 	try {
 		const raw = vscode.workspace.getConfiguration("lemonade").get<number>("loopGuard");
 		if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
-			return Math.floor(raw);
+			const repeats = Math.floor(raw);
+			return repeats === 1 ? 2 : repeats;
 		}
 	} catch {
 		// Running outside VS Code (e.g., tests) — fall through
@@ -76,11 +81,44 @@ export function countRepeatedToolRounds(messages: readonly OpenAIChatMessage[]):
 	return repeats > 0 ? { repeats, tools } : undefined;
 }
 
+function toolList(rounds: RepeatedToolRounds): string {
+	return [...new Set(rounds.tools)].map((t) => `\`${t}\``).join(", ");
+}
+
+export type LoopGuardAction = "none" | "nudge" | "stop";
+
+/** Tell the model at `limit` identical rounds, stop at twice that. */
+export function loopGuardAction(rounds: RepeatedToolRounds | undefined, limit: number): LoopGuardAction {
+	if (!rounds || limit <= 0 || rounds.repeats < limit) {
+		return "none";
+	}
+	return rounds.repeats < limit * 2 ? "nudge" : "stop";
+}
+
+/**
+ * A copy of the conversation with a note for the model at the end of the latest
+ * tool result. The note goes inside the result because some chat templates reject
+ * a user message straight after one. The input is not changed, so VS Code's
+ * history never holds the note and the repeat count is unaffected.
+ */
+export function addLoopNudge(messages: readonly OpenAIChatMessage[], rounds: RepeatedToolRounds): OpenAIChatMessage[] {
+	const last = messages[messages.length - 1];
+	if (last?.role !== "tool") {
+		return [...messages];
+	}
+	const note = `[Lemonade loop guard] You have now called ${toolList(rounds)} ${rounds.repeats} times in a row `
+		+ "with the same arguments and got the same result each time. Calling it again will not change anything. "
+		+ "Try a different approach, or tell the user what is blocking you.";
+	const content = Array.isArray(last.content)
+		? [...last.content, { type: "text" as const, text: note }]
+		: last.content ? `${last.content}\n\n${note}` : note;
+	return [...messages.slice(0, -1), { ...last, content }];
+}
+
 /** The text shown in chat when the guard stops a request. */
 export function loopGuardMessage(rounds: RepeatedToolRounds): string {
-	const tools = [...new Set(rounds.tools)].map((t) => `\`${t}\``).join(", ");
-	return `**Lemonade stopped this request:** the model called ${tools} ${rounds.repeats} times in a row with the same arguments `
-		+ "and got the same result each time, so it looks stuck in a loop. Nothing was sent to the server.\n\n"
+	return `**Lemonade stopped this request:** the model called ${toolList(rounds)} ${rounds.repeats} times in a row with the same arguments `
+		+ "and got the same result each time, even after being told, so it looks stuck in a loop. Nothing was sent to the server.\n\n"
 		+ "Reply to continue, ideally with a hint about what to do next. "
 		+ "You can change the limit, or turn the check off with 0, in the `lemonade.loopGuard` setting.";
 }

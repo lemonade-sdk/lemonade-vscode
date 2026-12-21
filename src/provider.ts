@@ -13,7 +13,7 @@ import { convertTools, convertMessages, filterModels, findMissingModels, isDataP
 import { ChatStreamParser } from "./streamParser";
 import type { LemonadeEndpoint, LemonadeModel, LemonadeModelsResponse } from "./types";
 import { resolveModelContextLengths } from "./modelContext";
-import { countRepeatedToolRounds, loopGuardMessage, resolveLoopGuardRepeats } from "./loopGuard";
+import { addLoopNudge, countRepeatedToolRounds, loopGuardAction, loopGuardMessage, resolveLoopGuardRepeats } from "./loopGuard";
 
 const DEFAULT_BASE_URL = "http://localhost:13305/api/v1";
 const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
@@ -428,13 +428,18 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 
 			validateRequest(messages);
 
-			// Stop instead of sending when the model keeps repeating the same tool call and result.
+			// A model that keeps repeating the same tool call and result is first told so;
+			// if it carries on, the request is not sent.
 			const loopGuardRepeats = resolveLoopGuardRepeats();
 			const repeated = loopGuardRepeats > 0 ? countRepeatedToolRounds(openaiMessages) : undefined;
-			if (repeated && repeated.repeats >= loopGuardRepeats) {
+			const loopAction = loopGuardAction(repeated, loopGuardRepeats);
+			if (repeated && loopAction === "stop") {
 				trackingProgress.report(new vscode.LanguageModelTextPart(loopGuardMessage(repeated)));
 				return;
 			}
+			const outgoingMessages = repeated && loopAction === "nudge"
+				? addLoopNudge(openaiMessages, repeated)
+				: openaiMessages;
 
             const toolConfig = convertTools(options);
 
@@ -454,7 +459,7 @@ export class LemonadeChatModelProvider implements LanguageModelChatProvider {
 			const requestedTokens = options.modelOptions?.max_tokens;
             requestBody = {
                 model: realModelId,
-                messages: openaiMessages,
+                messages: outgoingMessages,
                 stream: true,
                 // Ask the server to include token usage in the final streamed
                 // chunk. Without this, OpenAI-compatible endpoints omit `usage`

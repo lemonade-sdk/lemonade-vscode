@@ -89,7 +89,7 @@
 					"default": 10,
 					"minimum": 0,
 					"maximum": 1000,
-					"markdownDescription": "Stop an agent request when the model has made the same tool call, with the same arguments and the same result, this many times in a row. Chat then shows a message instead of sending the request, and you can reply to continue. Catches models stuck in a loop, for example reading an idle terminal for hours. `0` turns the check off."
+					"markdownDescription": "Catch a model stuck in a loop, for example reading an idle terminal for hours. When it has made the same tool call, with the same arguments and the same result, this many times in a row, a note telling it so is added to the request. At twice this number the request is not sent: chat shows a message instead, and you can reply to continue. `0` turns the check off; `1` counts as `2`."
 				},
 				"lemonade.enableVisionForAll": {
 					"type": "boolean",
