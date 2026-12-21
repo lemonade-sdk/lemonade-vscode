@@ -2,7 +2,8 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import { LemonadeChatModelProvider, isVisionModel } from "../provider";
 import { convertMessages, convertTools, dataPartToBase64, isDataPart, isImageDataPart, tryParseJSONObject, validateRequest, validateTools } from "../utils";
-import type { LemonadeEndpoint, LemonadeModel } from "../types";
+import type { LemonadeEndpoint, LemonadeModel, OpenAIChatMessage } from "../types";
+import { DEFAULT_LOOP_GUARD_REPEATS, addLoopNudge, countRepeatedToolRounds, loopGuardAction, resolveLoopGuardRepeats } from "../loopGuard";
 
 interface OpenAIToolCall {
 	id: string;
@@ -868,6 +869,136 @@ suite("Lemonade Chat Provider Extension", () => {
 			assert.deepEqual(tryParseJSONObject("{\"a\":1}"), { ok: true, value: { a: 1 } });
 			assert.deepEqual(tryParseJSONObject("[1,2,3]"), { ok: false });
 			assert.deepEqual(tryParseJSONObject("not json"), { ok: false });
+		});
+	});
+
+	suite("loopGuard", () => {
+		type Msg = OpenAIChatMessage;
+		const round = (id: string, name: string, args: string, result: string): Msg[] => [
+			{ role: "assistant", tool_calls: [{ id, type: "function", function: { name, arguments: args } }] },
+			{ role: "tool", tool_call_id: id, content: result },
+		];
+		const terminal = (n: number, result = ""): Msg[] =>
+			Array.from({ length: n }, (_, i) => round(`c${i}`, "get_terminal_output", "{\"id\":\"t1\"}", result)).flat();
+
+		test("counts identical tool rounds at the end, ignoring call ids", () => {
+			const msgs: Msg[] = [{ role: "user", content: "build it" }, ...round("a", "run_in_terminal", "{}", "started"), ...terminal(4)];
+			assert.deepEqual(countRepeatedToolRounds(msgs), { repeats: 4, tools: ["get_terminal_output"] });
+		});
+
+		test("a changed result or argument ends the run", () => {
+			const changedResult: Msg[] = [...terminal(3, "compiling"), ...terminal(2, "done")];
+			assert.equal(countRepeatedToolRounds(changedResult)?.repeats, 2);
+			const changedArgs: Msg[] = [...terminal(3), ...round("x", "get_terminal_output", "{\"id\":\"t2\"}", "")];
+			assert.equal(countRepeatedToolRounds(changedArgs)?.repeats, 1);
+		});
+
+		test("a new user message resets the count", () => {
+			assert.equal(countRepeatedToolRounds([...terminal(12), { role: "user", content: "continue" }]), undefined);
+			assert.equal(countRepeatedToolRounds([...terminal(12), { role: "user", content: "continue" }, ...terminal(2)])?.repeats, 2);
+		});
+
+		test("rounds with parallel calls compare every call and result", () => {
+			const parallel = (i: number, b: string): Msg[] => [
+				{ role: "assistant", tool_calls: [
+					{ id: `a${i}`, type: "function", function: { name: "read_file", arguments: "{\"f\":\"a\"}" } },
+					{ id: `b${i}`, type: "function", function: { name: "read_file", arguments: "{\"f\":\"b\"}" } },
+				] },
+				{ role: "tool", tool_call_id: `a${i}`, content: "A" },
+				{ role: "tool", tool_call_id: `b${i}`, content: b },
+			];
+			assert.equal(countRepeatedToolRounds([...parallel(0, "B"), ...parallel(1, "B"), ...parallel(2, "B")])?.repeats, 3);
+			assert.equal(countRepeatedToolRounds([...parallel(0, "B"), ...parallel(1, "B2"), ...parallel(2, "B2")])?.repeats, 2);
+		});
+
+		test("tells the model at the limit and stops at twice the limit", () => {
+			const at = (repeats: number) => loopGuardAction({ repeats, tools: ["t"] }, 10);
+			assert.deepEqual([at(9), at(10), at(19), at(20)], ["none", "nudge", "nudge", "stop"]);
+			assert.equal(loopGuardAction({ repeats: 50, tools: ["t"] }, 0), "none");
+			assert.equal(loopGuardAction(undefined, 10), "none");
+		});
+
+		test("the note is added to a copy of the latest tool result only", () => {
+			const msgs = terminal(3, "still running");
+			const before = JSON.stringify(msgs);
+			const out = addLoopNudge(msgs, { repeats: 3, tools: ["get_terminal_output"] });
+			assert.equal(JSON.stringify(msgs), before, "the input must not change");
+			assert.deepEqual(out.slice(0, -1), msgs.slice(0, -1));
+			const last = out[out.length - 1];
+			assert.equal(last.role, "tool");
+			assert.equal(last.tool_call_id, "c2");
+			assert.match(String(last.content), /^still running\n\n\[Lemonade loop guard\].*`get_terminal_output` 3 times/);
+		});
+
+		test("a limit of 1 counts as 2", async () => {
+			const config = vscode.workspace.getConfiguration("lemonade");
+			try {
+				await config.update("loopGuard", 1, vscode.ConfigurationTarget.Global);
+				assert.equal(resolveLoopGuardRepeats(), 2);
+			} finally {
+				await config.update("loopGuard", undefined, vscode.ConfigurationTarget.Global);
+			}
+		});
+
+		/** Send a conversation ending in `rounds` identical tool rounds; returns what was sent and shown. */
+		const send = async (rounds: number) => {
+			const originalFetch = global.fetch;
+			const bodies: { messages: Msg[] }[] = [];
+			(global as unknown as Record<string, unknown>).fetch = async (_url: string, init?: { body?: string }) => {
+				bodies.push(JSON.parse(init?.body ?? "{}"));
+				throw new Error("test stops here");
+			};
+			const call = (i: number) => new vscode.LanguageModelToolCallPart(`c${i}`, "get_terminal_output", { id: "t1" });
+			const result = (i: number) => new vscode.LanguageModelToolResultPart(`c${i}`, [new vscode.LanguageModelTextPart("")]);
+			const messages: vscode.LanguageModelChatMessage[] = [
+				{ role: vscode.LanguageModelChatMessageRole.User, content: [new vscode.LanguageModelTextPart("wait for the build")], name: undefined },
+			];
+			for (let i = 0; i < rounds; i++) {
+				messages.push({ role: vscode.LanguageModelChatMessageRole.Assistant, content: [call(i)], name: undefined });
+				messages.push({ role: vscode.LanguageModelChatMessageRole.User, content: [result(i)], name: undefined });
+			}
+			const parts: unknown[] = [];
+			try {
+				const provider = new LemonadeChatModelProvider({
+					get: async () => undefined,
+					store: async () => {},
+					delete: async () => {},
+					onDidChange: (_listener: unknown) => ({ dispose() {} }),
+				} as unknown as vscode.SecretStorage, "test/test");
+				await provider.provideLanguageModelChatResponse(
+					{ id: "m", name: "m", family: "lemonade", version: "1.0.0", maxInputTokens: 100000, maxOutputTokens: 1000, capabilities: {} } as unknown as vscode.LanguageModelChatInformation,
+					messages,
+					{} as unknown as vscode.LanguageModelChatRequestHandleOptions,
+					{ report: (p) => parts.push(p) },
+					new vscode.CancellationTokenSource().token
+				).catch((e: Error) => assert.match(e.message, /test stops here/));
+			} finally {
+				(global as unknown as Record<string, unknown>).fetch = originalFetch;
+			}
+			const text = parts.filter((p) => p instanceof vscode.LanguageModelTextPart).map((p) => (p as vscode.LanguageModelTextPart).value).join("");
+			return { bodies, text };
+		};
+
+		test("a request at the limit is sent with the note", async () => {
+			const { bodies, text } = await send(DEFAULT_LOOP_GUARD_REPEATS);
+			assert.equal(bodies.length, 1);
+			const sent = bodies[0].messages;
+			assert.match(String(sent[sent.length - 1].content), /\[Lemonade loop guard\]/);
+			assert.equal(sent.filter((m) => String(m.content).includes("loop guard")).length, 1);
+			assert.equal(text, "");
+		});
+
+		test("a request below the limit is sent unchanged", async () => {
+			const { bodies } = await send(DEFAULT_LOOP_GUARD_REPEATS - 1);
+			assert.equal(bodies.length, 1);
+			assert.ok(!JSON.stringify(bodies[0]).includes("loop guard"));
+		});
+
+		test("a request at twice the limit never reaches the server", async () => {
+			const { bodies, text } = await send(DEFAULT_LOOP_GUARD_REPEATS * 2);
+			assert.equal(bodies.length, 0, "no request may reach the server");
+			assert.match(text, /Lemonade stopped this request/);
+			assert.match(text, /get_terminal_output/);
 		});
 	});
 });

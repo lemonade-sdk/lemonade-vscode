@@ -64,6 +64,7 @@ Names must match the server's model ids exactly. If none of them match, a warnin
 
 | Setting | Default | Description |
 |---|---|---|
+| `lemonade.loopGuard` | `10` | After the same tool call, with the same arguments and result, this many times in a row, add a note telling the model it is looping. At twice this number, stop instead of sending the request; reply in chat to continue. `0` turns the check off. |
 | `lemonade.enableVisionForAll` | `false` | Force-enable vision/image support for all models from the Lemonade server. |
 | `lemonade.visionModels` | `[]` | List of model IDs or substring names to explicitly enable vision/image support for (e.g. `["qwen-vl", "llava"]`). |
 
